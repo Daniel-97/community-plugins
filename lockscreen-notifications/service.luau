@@ -20,7 +20,9 @@
 --     still removed when the app later confirms they were read;
 --   * the list is memory-only by design: notification content (bodies,
 --     contact names) never touches the disk, so service restarts start
---     from an empty list. Privacy over continuity.
+--     from an empty list. Privacy over continuity. App-supplied icons are
+--     snapshotted into the session runtime directory (tmpfs) because the
+--     browser deletes its own temp file as soon as the toast closes.
 --
 -- Noctalia v5 keeps its own notification history encrypted and offers no
 -- public unread API, so this is an eavesdrop-based approximation: "received
@@ -31,6 +33,14 @@
 local MAX_STORED = 30
 local REPLACE_WINDOW = 5
 local CLOSE_GRACE = 1
+
+-- Notification images are snapshotted while their source file still exists:
+-- Chromium, for example, writes the site icon to a per-notification temp
+-- directory and deletes it when the toast closes, long before the lockscreen
+-- widget renders. The snapshot is copied into the session runtime directory
+-- (tmpfs) so ui.image can load it after the original file is gone.
+local IMAGE_MAX_BYTES = 65536
+local IMAGE_CACHE_MAX = 64
 
 local items = {}
 local reconciling = false
@@ -382,6 +392,148 @@ local function decodeEntities(s)
   return s
 end
 
+-- ------------------------------------------------------------------
+-- Image snapshots: image-path points at a live file for only a few seconds.
+-- ------------------------------------------------------------------
+
+-- Cheap content fingerprint for deduplication. Cached icons are shared by
+-- every card that receives the same bytes, so repeated WhatsApp messages do
+-- not multiply the files or cache entries.
+local function contentHash(data)
+  local h = 5381
+  for i = 1, #data do
+    h = (h * 33 + data:byte(i)) % 4294967296
+  end
+  return h
+end
+
+local function imageExtension(data)
+  local b1, b2, b3, b4 = data:byte(1, 4)
+  if b1 == 0x89 and b2 == 0x50 and b3 == 0x4E and b4 == 0x47 then
+    return ".png"
+  end
+  if b1 == 0xFF and b2 == 0xD8 and b3 == 0xFF then
+    return ".jpg"
+  end
+  if data:sub(1, 4) == "GIF8" then
+    return ".gif"
+  end
+  if data:sub(1, 4) == "RIFF" and data:sub(9, 12) == "WEBP" then
+    return ".webp"
+  end
+  if data:sub(1, 2) == "BM" then
+    return ".bmp"
+  end
+  if b1 == 0 and b2 == 0 and b3 == 1 and b4 == 0 then
+    return ".ico"
+  end
+  if data:sub(1, 512):lower():find("<svg", 1, true) then
+    return ".svg"
+  end
+  return nil
+end
+
+-- ui.image resolves a relative path against the plugin directory, so a data
+-- URI cannot be used there. Snapshot the bytes into the session runtime
+-- directory instead (tmpfs, not the disk) and publish the absolute path. It
+-- survives as long as the session, which is longer than the in-memory list.
+local imageCache = {}
+local imageCacheQueue = {}
+local imageDirCache = nil
+
+local function imageDirectory()
+  if imageDirCache ~= nil then
+    return imageDirCache ~= false and imageDirCache or nil
+  end
+  local base = nil
+  local ok, value = pcall(function() return noctalia.getenv("XDG_RUNTIME_DIR") end)
+  if ok and type(value) == "string" and value ~= "" then
+    base = value
+  else
+    base = "/tmp"
+  end
+  local dir = base .. "/noctalia-lockscreen-notifications"
+  local okMkdir, created = pcall(function() return noctalia.mkdirAll(dir) end)
+  if not okMkdir or not created then
+    imageDirCache = false
+    return nil
+  end
+  imageDirCache = dir
+  return dir
+end
+
+-- Resolve image-path (or the legacy image_path) into a stable file in the
+-- runtime directory. A non-absolute value is an icon name: resolve it first,
+-- because the caller has no way to render a themed name from this hint.
+local function snapshotImage(path)
+  if type(path) ~= "string" or path == "" then
+    return nil
+  end
+  if path:sub(1, 7) == "file://" then
+    path = path:sub(8)
+  end
+  if path:sub(1, 1) ~= "/" then
+    local ok, resolved = pcall(function() return noctalia.appIconPath(path, 32) end)
+    if not ok or type(resolved) ~= "string" or resolved == "" then
+      return nil
+    end
+    path = resolved
+  end
+  local okExists, exists = pcall(function() return noctalia.fileExists(path) end)
+  if not okExists or not exists then
+    return nil
+  end
+  local okInfo, info = pcall(function() return noctalia.fileInfo(path) end)
+  if not okInfo or type(info) ~= "table" then
+    return nil
+  end
+  local size = tonumber(info.size) or 0
+  if size <= 0 or size > IMAGE_MAX_BYTES then
+    diag("image snapshot skipped (" .. tostring(size) .. " bytes)")
+    return nil
+  end
+  local okRead, data = pcall(function() return noctalia.readFile(path) end)
+  if not okRead or type(data) ~= "string" or data == "" then
+    return nil
+  end
+  local hash = contentHash(data)
+  local key = tostring(hash) .. ":" .. tostring(#data)
+  local cached = imageCache[key]
+  if cached ~= nil then
+    local okCached, cachedExists = pcall(function() return noctalia.fileExists(cached) end)
+    if okCached and cachedExists then
+      return cached
+    end
+    imageCache[key] = nil
+  end
+  local extension = imageExtension(data)
+  if extension == nil then
+    diag("image snapshot skipped (unknown format)")
+    return nil
+  end
+  local dir = imageDirectory()
+  if dir == nil then
+    diag("image snapshot skipped (no runtime directory)")
+    return nil
+  end
+  local dest = dir .. "/" .. tostring(hash) .. "-" .. tostring(#data) .. extension
+  local okDest, destExists = pcall(function() return noctalia.fileExists(dest) end)
+  if not okDest or not destExists then
+    local okWrite, wrote = pcall(function() return noctalia.writeFile(dest, data) end)
+    if not okWrite or not wrote then
+      diag("image snapshot skipped (write failed)")
+      return nil
+    end
+  end
+  imageCache[key] = dest
+  table.insert(imageCacheQueue, key)
+  while #imageCacheQueue > IMAGE_CACHE_MAX do
+    local old = table.remove(imageCacheQueue, 1)
+    imageCache[old] = nil
+  end
+  return dest
+end
+
 -- A reason-3 close usually means "read", but several apps implement a
 -- replacement by closing the old notification and immediately posting a
 -- new one in the same app/title thread with replaces_id=0. Keep the old
@@ -656,7 +808,7 @@ local function flushNotify()
   local item = onNotification(
     nStrings[1] or "", nStrings[2] or "",
     decodeEntities(nStrings[3] or ""), decodeEntities(nStrings[4] or ""),
-    hintDesktop, hintUrgent, hintImagePath)
+    hintDesktop, hintUrgent, snapshotImage(hintImagePath))
   if item and notifyReplacesId and notifyReplacesId > 0 then
     item.replacesId = notifyReplacesId
     rememberReplacement(notifyReplacesId)
@@ -708,7 +860,9 @@ local function hintKeyFor(line)
   if line:find('^%s*string%s+"transient"%s*$') then
     return "transient"
   end
-  if line:find('^%s*string%s+"image%-path"%s*$') then
+  -- Chromium sends both the current image-path and the legacy image_path;
+  -- accepting either keeps the snapshot working across toolkits.
+  if line:find('^%s*string%s+"image[_%-]path"%s*$') then
     return "image-path"
   end
   return nil

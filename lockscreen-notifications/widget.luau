@@ -233,16 +233,35 @@ local function iconPathFor(item, size)
   return nil
 end
 
--- App-provided image (image-path hint): a file path the widget renders
--- as the leading image in place of the app icon. No readFile
--- validation: large files would be read into memory for nothing, and
--- the image renderer handles missing/broken paths gracefully.
+-- App-provided image. The service snapshots the image-path hint at capture
+-- time into the session runtime directory, because the source file
+-- (Chromium's per-notification temp directory) disappears when the toast
+-- closes. A plain path from a legacy state is validated: a dead path would
+-- otherwise render an empty slot instead of falling back to the app icon.
 local function providedImagePath(item)
   local p = item.image
   if type(p) ~= "string" or p == "" then
     return nil
   end
-  return p
+  if p:sub(1, 5) == "data:" then
+    return p
+  end
+  local direct = p
+  if direct:sub(1, 7) == "file://" then
+    direct = direct:sub(8)
+  end
+  if direct:sub(1, 1) == "/" then
+    local ok, exists = pcall(function() return noctalia.fileExists(direct) end)
+    if ok and exists then
+      return direct
+    end
+    return nil
+  end
+  local ok, resolved = pcall(function() return noctalia.appIconPath(p, 16) end)
+  if ok and type(resolved) == "string" and resolved ~= "" then
+    return resolved
+  end
+  return nil
 end
 
 -- Relative age text for an entry ("just now", "1 minute ago", "2 hours ago"...).

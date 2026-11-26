@@ -101,11 +101,17 @@ These are hidden behind **Show advanced** in the plugin settings.
 - App icons are resolved through `noctalia.appIconPath` (desktop-entry
   hint, then the notification's `app_icon`, then the app name); unknown
   senders get a generic glyph. Apps that send an `image-path` hint get
-  their own image as the leading image of the card. Inline `image-data`
-  images (Signal sends the chat avatar that way) cannot be decoded in
-  the plugin sandbox — no image encoder is available to plugins. Their
-  oversized `dbus-monitor` lines are skipped before parsing, so a large
-  avatar cannot exhaust the watcher's stream callback.
+  their own image as the leading image of the card. The service snapshots
+  that file into the session runtime directory (`$XDG_RUNTIME_DIR`, tmpfs)
+  while the notification is captured, because browsers such as Chromium
+  write site icons into a per-notification temp directory that is deleted
+  when the toast closes; keeping only the path would render an empty icon
+  at the next unlock. Snapshots are capped at 64 KiB and deduplicated by
+  content, and live only in session memory, not on disk. Inline
+  `image-data` images (Signal sends the chat avatar that way) cannot be
+  decoded in the plugin sandbox — no image encoder is available to
+  plugins. Their oversized `dbus-monitor` lines are skipped before
+  parsing, so a large avatar cannot exhaust the watcher's stream callback.
 - Cards with a real icon (the app icon or an image supplied by the app)
   omit the app name, so the title gets the whole row; the app name is
   shown only when the icon is missing or icons are disabled.
