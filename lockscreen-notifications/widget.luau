@@ -1,7 +1,7 @@
 --!nonstrict
 -- Lockscreen Notifications widget — [[desktop_widget]] entry.
 -- Renders the list published by the watcher service: a bell header with the
--- count, then one line per notification (app · summary, body optional).
+-- count, then a card per notification (app, summary, body optional).
 -- The empty state stays visible and says "No notifications"; the widget has
 -- no click handler.
 --
@@ -516,7 +516,7 @@ local function render()
     -- only shown when the icon cannot identify the app (generic glyph or
     -- icons disabled).
     local headParts = {}
-    local showAppName = appName and appName ~= "" and summary ~= "" and not hasRealIcon
+    local showAppName = showBody and appName and appName ~= "" and summary ~= "" and not hasRealIcon
     if showAppName then
       table.insert(headParts, ui.label({
         text = appName,
@@ -544,7 +544,7 @@ local function render()
         maxLines = 1,
         flexGrow = 1,
       }))
-    elseif (item.body or "") ~= "" then
+    elseif showBody and (item.body or "") ~= "" then
       table.insert(headParts, ui.label({
         text = truncate(item.body, summaryLimit),
         fontSize = fs(12),
@@ -561,10 +561,8 @@ local function render()
     if item.urgent == true then
       table.insert(headParts, ui.label({ text = "●", fontSize = fs(9), color = "error" }))
     end
-    -- One head line holds icon, title, badge and age together (centered
-    -- against each other, so the icon stays in line with the title); a
-    -- growing spacer pins the age to the card's right edge. The body
-    -- hangs below, indented past the icon.
+    -- With the body hidden, the first row identifies the app and the
+    -- title moves below it, indented past the icon.
     local headChildren = {}
     if showIcons and iconElement then
       -- Optical alignment: a centered text label's glyph center sits a
@@ -575,17 +573,31 @@ local function render()
         iconElement,
       }))
     end
-    for _, part in ipairs(headParts) do
-      table.insert(headChildren, part)
+    if showBody then
+      for _, part in ipairs(headParts) do
+        table.insert(headChildren, part)
+      end
+    else
+      table.insert(headChildren, ui.label({
+        text = appName or "?",
+        fontSize = fs(11),
+        color = "on_surface_variant",
+        maxLines = 1,
+        maxWidth = math.floor(cardWidth * 0.6),
+      }))
     end
     local groupCount = tonumber(item.count) or 1
     if groupCount > 1 then
+      table.insert(headChildren, ui.label({ text = "·", fontSize = fs(10), color = "on_surface_variant" }))
       table.insert(headChildren, ui.label({
         text = trf("widget.count", groupCount, "(%d)"),
         fontSize = fs(10),
         color = "on_surface_variant",
         maxLines = 1,
       }))
+    end
+    if not showBody then
+      table.insert(headChildren, ui.spacer({ flexGrow = 1 }))
     end
     if showAge then
       local age = formatAge(item.receivedAt)
@@ -596,7 +608,11 @@ local function render()
 
     local hasBody = showBody and (item.body or "") ~= ""
     local cardChildren = { ui.row({ gap = fs(5), align = "center" }, headChildren) }
-    if hasBody then
+    if not showBody then
+      table.insert(cardChildren, ui.column({ paddingH = showIcons and fs(21) or 0 }, {
+        ui.row({ gap = fs(5), align = "center" }, headParts),
+      }))
+    elseif hasBody then
       table.insert(cardChildren, ui.column({ paddingH = showIcons and fs(21) or fs(4) }, {
         ui.label({
           text = truncate(item.body, bodyLimit),
@@ -641,7 +657,7 @@ local function render()
     table.insert(children, ui.column({
       gap = fs(2),
       paddingH = fs(10),
-      paddingV = hasBody and fs(7) or fs(13),
+      paddingV = (hasBody or not showBody) and fs(7) or fs(13),
       width = cardWidth,
       radius = cardRadius,
       fill = cardFill,

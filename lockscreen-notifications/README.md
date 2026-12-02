@@ -112,7 +112,10 @@ These are hidden behind **Show advanced** in the plugin settings.
   decoded in the plugin sandbox — no image encoder is available to
   plugins. Their oversized `dbus-monitor` lines are skipped before
   parsing, so a large avatar cannot exhaust the watcher's stream callback.
-- Cards with a real icon (the app icon or an image supplied by the app)
+- With the body hidden, cards show the icon, app name, group badge and age on the first
+  row, with the semibold title below, aligned with the app
+  name. A missing title never falls back to the hidden body.
+- With the body enabled, cards with a real icon (the app icon or an image supplied by the app)
   omit the app name, so the title gets the whole row; the app name is
   shown only when the icon is missing or icons are disabled.
 - Consecutive notifications with the same app and summary are grouped
