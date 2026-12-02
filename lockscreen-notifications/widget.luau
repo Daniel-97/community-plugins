@@ -533,7 +533,7 @@ local function render()
         fontWeight = "semibold",
         color = "on_surface",
         maxLines = 1,
-        flexGrow = 1,
+        maxWidth = math.floor(cardWidth * 0.3),
       }))
     elseif summary ~= "" then
       table.insert(headParts, ui.label({
@@ -542,7 +542,8 @@ local function render()
         fontWeight = "semibold",
         color = "on_surface",
         maxLines = 1,
-        flexGrow = 1,
+        flexGrow = not showBody and 1 or nil,
+        maxWidth = showBody and math.floor(cardWidth * 0.6) or nil,
       }))
     elseif showBody and (item.body or "") ~= "" then
       table.insert(headParts, ui.label({
@@ -551,10 +552,10 @@ local function render()
         fontWeight = "semibold",
         color = "on_surface",
         maxLines = 1,
-        flexGrow = 1,
+        maxWidth = math.floor(cardWidth * 0.6),
       }))
     else
-      table.insert(headParts, ui.label({ text = "?", fontSize = fs(12), color = "on_surface", maxLines = 1, flexGrow = 1 }))
+      table.insert(headParts, ui.label({ text = "?", fontSize = fs(12), color = "on_surface", maxLines = 1, flexGrow = not showBody and 1 or nil }))
     end
     -- Critical notifications (urgency hint == 2) carry a small accent
     -- dot right after the title.
@@ -596,9 +597,7 @@ local function render()
         maxLines = 1,
       }))
     end
-    if not showBody then
-      table.insert(headChildren, ui.spacer({ flexGrow = 1 }))
-    end
+    table.insert(headChildren, ui.spacer({ flexGrow = 1 }))
     if showAge then
       local age = formatAge(item.receivedAt)
       if age then
